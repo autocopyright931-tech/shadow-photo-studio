@@ -7,7 +7,10 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import requests
-from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+from PIL import (
+    Image, ImageEnhance, ImageFilter, ImageOps,
+    ImageDraw
+)
 from flask import Flask, jsonify
 
 from telegram import (
@@ -28,7 +31,7 @@ from telegram.ext import (
 )
 
 # ==========================================
-# SHADOW PHOTO STUDIO
+# CONFIGURATION
 # ==========================================
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -38,9 +41,8 @@ CHANNEL_USERNAME = "@team_shadow_striker"
 CHANNEL_URL = "https://t.me/team_shadow_striker"
 
 TIMEZONE = ZoneInfo("Asia/Dhaka")
+MAX_FILE_SIZE = 12 * 1024 * 1024
 CUTOUT_URL = "https://api.cutoutlabs.com/v1.0/removebg"
-
-MAX_FILE_SIZE = 15 * 1024 * 1024
 
 logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s",
@@ -49,28 +51,25 @@ logging.basicConfig(
 
 logger = logging.getLogger("SHADOW_STUDIO")
 
-app = Flask(__name__)
+web = Flask(__name__)
 
 
 # ==========================================
-# FLASK SERVER
+# WEB SERVER
 # ==========================================
 
-@app.route("/")
+@web.route("/")
 def home():
     return "SHADOW PHOTO STUDIO IS RUNNING"
 
 
-@app.route("/health")
+@web.route("/health")
 def health():
-    return jsonify({
-        "status": "ok",
-        "service": "SHADOW PHOTO STUDIO"
-    })
+    return jsonify({"status": "ok"})
 
 
 def run_web():
-    app.run(
+    web.run(
         host="0.0.0.0",
         port=int(os.getenv("PORT", "10000")),
         debug=False,
@@ -79,7 +78,7 @@ def run_web():
 
 
 # ==========================================
-# BANGLA KEYBOARDS
+# MAIN MENU
 # ==========================================
 
 MAIN_KEYBOARD = ReplyKeyboardMarkup(
@@ -90,7 +89,7 @@ MAIN_KEYBOARD = ReplyKeyboardMarkup(
         ],
         [
             KeyboardButton("🪪 পাসপোর্ট ছবি"),
-            KeyboardButton("🖨 ছবি প্রিন্ট")
+            KeyboardButton("🖨 প্রিন্ট ও লেমিনেশন")
         ],
         [
             KeyboardButton("✂️ ছবি ক্রপ"),
@@ -100,8 +99,7 @@ MAIN_KEYBOARD = ReplyKeyboardMarkup(
             KeyboardButton("❌ বাতিল")
         ]
     ],
-    resize_keyboard=True,
-    input_field_placeholder="একটি সার্ভিস নির্বাচন করুন..."
+    resize_keyboard=True
 )
 
 VERIFY_KEYBOARD = InlineKeyboardMarkup([
@@ -119,41 +117,14 @@ VERIFY_KEYBOARD = InlineKeyboardMarkup([
     ]
 ])
 
-PASSPORT_KEYBOARD = InlineKeyboardMarkup([
-    [
-        InlineKeyboardButton(
-            "⚪ সাদা ব্যাকগ্রাউন্ড",
-            callback_data="pass_white"
-        )
-    ],
-    [
-        InlineKeyboardButton(
-            "🔵 নীল ব্যাকগ্রাউন্ড",
-            callback_data="pass_blue"
-        )
-    ]
-])
-
 BACKGROUND_KEYBOARD = InlineKeyboardMarkup([
     [
-        InlineKeyboardButton(
-            "⚪ সাদা",
-            callback_data="bg_white"
-        ),
-        InlineKeyboardButton(
-            "🔵 নীল",
-            callback_data="bg_blue"
-        )
+        InlineKeyboardButton("⚪ সাদা", callback_data="bg_white"),
+        InlineKeyboardButton("🔵 নীল", callback_data="bg_blue")
     ],
     [
-        InlineKeyboardButton(
-            "🟢 সবুজ",
-            callback_data="bg_green"
-        ),
-        InlineKeyboardButton(
-            "⚫ কালো",
-            callback_data="bg_black"
-        )
+        InlineKeyboardButton("🟢 সবুজ", callback_data="bg_green"),
+        InlineKeyboardButton("⚫ কালো", callback_data="bg_black")
     ],
     [
         InlineKeyboardButton(
@@ -163,26 +134,29 @@ BACKGROUND_KEYBOARD = InlineKeyboardMarkup([
     ]
 ])
 
-CROP_KEYBOARD = InlineKeyboardMarkup([
+PASSPORT_KEYBOARD = InlineKeyboardMarkup([
     [
         InlineKeyboardButton(
-            "১:১ স্কয়ার",
-            callback_data="crop_square"
-        ),
-        InlineKeyboardButton(
-            "৪:৫ পোর্ট্রেট",
-            callback_data="crop_45"
+            "⚪ সাদা ব্যাকগ্রাউন্ড",
+            callback_data="passport_white"
         )
     ],
     [
         InlineKeyboardButton(
-            "৩:৪ পোর্ট্রেট",
-            callback_data="crop_34"
-        ),
-        InlineKeyboardButton(
-            "১৬:৯ ল্যান্ডস্কেপ",
-            callback_data="crop_169"
+            "🔵 নীল ব্যাকগ্রাউন্ড",
+            callback_data="passport_blue"
         )
+    ]
+])
+
+CROP_KEYBOARD = InlineKeyboardMarkup([
+    [
+        InlineKeyboardButton("১:১ স্কয়ার", callback_data="crop_square"),
+        InlineKeyboardButton("৪:৫", callback_data="crop_45")
+    ],
+    [
+        InlineKeyboardButton("৩:৪", callback_data="crop_34"),
+        InlineKeyboardButton("১৬:৯", callback_data="crop_169")
     ],
     [
         InlineKeyboardButton(
@@ -195,17 +169,19 @@ CROP_KEYBOARD = InlineKeyboardMarkup([
 PRINT_KEYBOARD = InlineKeyboardMarkup([
     [
         InlineKeyboardButton(
-            "৪ × ৬ ইঞ্চি",
+            "📸 4 × 6 ইঞ্চি",
             callback_data="print_4x6"
-        ),
+        )
+    ],
+    [
         InlineKeyboardButton(
-            "৫ × ৭ ইঞ্চি",
+            "📸 5 × 7 ইঞ্চি",
             callback_data="print_5x7"
         )
     ],
     [
         InlineKeyboardButton(
-            "A4 পেপার",
+            "📄 A4 পেপার",
             callback_data="print_a4"
         )
     ]
@@ -213,7 +189,7 @@ PRINT_KEYBOARD = InlineKeyboardMarkup([
 
 
 # ==========================================
-# BASIC HELPERS
+# GENERAL HELPERS
 # ==========================================
 
 def current_time():
@@ -227,9 +203,8 @@ def welcome_text(user):
         "✨ SHADOW PHOTO STUDIO ✨\n\n"
         f"👤 নাম: {user.full_name}\n"
         f"🆔 আইডি: {user.id}\n"
-        f"🔗 ইউজারনেম: @{user.username or 'নেই'}\n"
         f"🕒 বর্তমান সময়: {current_time()}\n\n"
-        "📸 আপনার পছন্দের সার্ভিস নির্বাচন করুন।"
+        "📸 নিচের মেনু থেকে সার্ভিস নির্বাচন করুন।"
     )
 
 
@@ -250,39 +225,30 @@ async def is_joined(bot, user_id):
         )
 
     except Exception:
-        logger.exception("Membership check failed")
+        logger.exception("Channel membership check failed")
         return False
 
 
 async def require_membership(update, context):
-    user = update.effective_user
-
-    if await is_joined(context.bot, user.id):
+    if await is_joined(
+        context.bot,
+        update.effective_user.id
+    ):
         return True
 
     await update.effective_message.reply_text(
-        "🔒 প্রথমে আমাদের Telegram Channel-এ যোগ দিন।\n\n"
-        "যোগ দেওয়ার পর যাচাই বাটনে চাপ দিন।",
+        "🔒 প্রথমে আমাদের চ্যানেলে যোগ দিন।\n"
+        "তারপর Verify বাটনে চাপ দিন।",
         reply_markup=VERIFY_KEYBOARD
     )
 
     return False
 
 
-# ==========================================
-# IMAGE HELPERS
-# ==========================================
-
-def open_image(image_bytes):
-    image = Image.open(
-        io.BytesIO(image_bytes)
-    )
-
+def open_image(data):
+    image = Image.open(io.BytesIO(data))
     image = ImageOps.exif_transpose(image)
     image.load()
-
-    if image.width < 1 or image.height < 1:
-        raise ValueError("ছবিটি সঠিক নয়।")
 
     if image.width * image.height > 40000000:
         raise ValueError("ছবির রেজোলিউশন অনেক বেশি।")
@@ -290,7 +256,7 @@ def open_image(image_bytes):
     return image
 
 
-def save_jpeg(image, quality=95, dpi=300):
+def save_jpeg(image, quality=95):
     output = io.BytesIO()
 
     image.convert("RGB").save(
@@ -298,7 +264,7 @@ def save_jpeg(image, quality=95, dpi=300):
         format="JPEG",
         quality=quality,
         optimize=True,
-        dpi=(dpi, dpi)
+        dpi=(300, 300)
     )
 
     output.seek(0)
@@ -307,43 +273,30 @@ def save_jpeg(image, quality=95, dpi=300):
 
 def save_png(image):
     output = io.BytesIO()
-
-    image.save(
-        output,
-        format="PNG",
-        optimize=True
-    )
-
+    image.save(output, format="PNG", optimize=True)
     output.seek(0)
     return output
 
 
 # ==========================================
-# PHOTO ENHANCER
+# IMAGE ENHANCER
 # ==========================================
 
-def enhance_photo(image_bytes):
-    image = open_image(image_bytes).convert("RGB")
+def enhance_photo(data):
+    image = open_image(data).convert("RGB")
 
     width, height = image.size
 
-    # Upscaling small images
     if max(width, height) < 2400:
-        scale = min(
-            2,
-            2400 / max(width, height)
-        )
+        scale = min(2, 2400 / max(width, height))
 
         image = image.resize(
-            (
-                int(width * scale),
-                int(height * scale)
-            ),
+            (int(width * scale), int(height * scale)),
             Image.Resampling.LANCZOS
         )
 
     image = ImageEnhance.Contrast(image).enhance(1.07)
-    image = ImageEnhance.Color(image).enhance(1.04)
+    image = ImageEnhance.Color(image).enhance(1.05)
     image = ImageEnhance.Brightness(image).enhance(1.02)
 
     image = image.filter(
@@ -358,12 +311,15 @@ def enhance_photo(image_bytes):
 
 
 # ==========================================
-# BACKGROUND REMOVAL API
+# BACKGROUND REMOVAL
 # ==========================================
 
-def remove_background(image_bytes):
+def remove_background(data):
     if not CUTOUT_API_KEY:
         raise RuntimeError("API_KEY_MISSING")
+
+    image = open_image(data).convert("RGB")
+    upload = save_jpeg(image, 95)
 
     response = requests.post(
         CUTOUT_URL,
@@ -373,7 +329,7 @@ def remove_background(image_bytes):
         files={
             "image_file": (
                 "photo.jpg",
-                image_bytes,
+                upload.getvalue(),
                 "image/jpeg"
             )
         },
@@ -393,20 +349,23 @@ def remove_background(image_bytes):
     if response.status_code == 429:
         raise RuntimeError("API_LIMIT")
 
+    if response.status_code == 503:
+        raise RuntimeError("API_UNAVAILABLE")
+
     response.raise_for_status()
 
     if not response.content.startswith(b"\x89PNG"):
-        raise RuntimeError("INVALID_API_IMAGE")
+        raise RuntimeError("INVALID_IMAGE")
 
     return response.content
 
 
 # ==========================================
-# CHANGE BACKGROUND
+# BACKGROUND COLOR CHANGE
 # ==========================================
 
-def change_background(image_bytes, color):
-    image = open_image(image_bytes).convert("RGBA")
+def change_background(data, color):
+    image = open_image(data).convert("RGBA")
 
     background = Image.new(
         "RGBA",
@@ -423,33 +382,25 @@ def change_background(image_bytes, color):
 # PASSPORT PHOTO
 # ==========================================
 
-def make_passport(image_bytes, color):
-    image = open_image(image_bytes).convert("RGBA")
+def passport_photo(data, color):
+    image = open_image(data).convert("RGBA")
 
-    target_ratio = 35 / 45
-
+    ratio = 35 / 45
     width, height = image.size
 
-    if width / height > target_ratio:
-        new_width = int(height * target_ratio)
+    if width / height > ratio:
+        new_width = int(height * ratio)
         left = (width - new_width) // 2
 
         image = image.crop((
-            left,
-            0,
-            left + new_width,
-            height
+            left, 0, left + new_width, height
         ))
-
     else:
-        new_height = int(width / target_ratio)
+        new_height = int(width / ratio)
         top = (height - new_height) // 2
 
         image = image.crop((
-            0,
-            top,
-            width,
-            top + new_height
+            0, top, width, top + new_height
         ))
 
     image = image.resize(
@@ -469,49 +420,40 @@ def make_passport(image_bytes, color):
 
 
 # ==========================================
-# IMAGE CROP
+# CROP
 # ==========================================
 
-def crop_image(image_bytes, ratio):
-    image = open_image(image_bytes)
+def crop_photo(data, ratio):
+    image = open_image(data)
+    width, height = image.size
 
     if ratio is None:
         return save_jpeg(image)
 
-    width, height = image.size
-    current_ratio = width / height
-
-    if current_ratio > ratio:
+    if width / height > ratio:
         new_width = int(height * ratio)
         left = (width - new_width) // 2
 
         image = image.crop((
-            left,
-            0,
-            left + new_width,
-            height
+            left, 0, left + new_width, height
         ))
-
     else:
         new_height = int(width / ratio)
         top = (height - new_height) // 2
 
         image = image.crop((
-            0,
-            top,
-            width,
-            top + new_height
+            0, top, width, top + new_height
         ))
 
     return save_jpeg(image, 96)
 
 
 # ==========================================
-# PRINT STUDIO
+# PRINT + DIGITAL LAMINATION
 # ==========================================
 
-def make_print(image_bytes, size):
-    image = open_image(image_bytes).convert("RGB")
+def laminated_print(data, size):
+    image = open_image(data).convert("RGB")
 
     sizes = {
         "4x6": (1200, 1800),
@@ -522,39 +464,97 @@ def make_print(image_bytes, size):
     if size not in sizes:
         raise ValueError("প্রিন্ট সাইজ পাওয়া যায়নি।")
 
-    target = sizes[size]
+    target_w, target_h = sizes[size]
 
-    image.thumbnail(
-        target,
-        Image.Resampling.LANCZOS
-    )
+    # Landscape photo gets landscape paper.
+    if image.width > image.height and size != "a4":
+        target_w, target_h = target_h, target_w
 
+    # White print canvas
     canvas = Image.new(
         "RGB",
-        target,
+        (target_w, target_h),
         (255, 255, 255)
     )
 
-    x = (target[0] - image.width) // 2
-    y = (target[1] - image.height) // 2
+    margin = max(35, int(min(target_w, target_h) * 0.035))
 
-    canvas.paste(image, (x, y))
+    available_w = target_w - margin * 2
+    available_h = target_h - margin * 2
 
-    return save_jpeg(canvas, 96, 300)
+    image.thumbnail(
+        (available_w, available_h),
+        Image.Resampling.LANCZOS
+    )
+
+    x = (target_w - image.width) // 2
+    y = (target_h - image.height) // 2
+
+    # White photo card with soft border
+    card = Image.new(
+        "RGB",
+        (image.width + 16, image.height + 16),
+        (255, 255, 255)
+    )
+
+    card.paste(image, (8, 8))
+
+    draw = ImageDraw.Draw(card)
+    draw.rounded_rectangle(
+        (0, 0, card.width - 1, card.height - 1),
+        radius=12,
+        outline=(215, 220, 228),
+        width=5
+    )
+
+    # Glossy lamination effect
+    overlay = Image.new(
+        "RGBA",
+        card.size,
+        (0, 0, 0, 0)
+    )
+
+    gloss = ImageDraw.Draw(overlay)
+
+    gloss.polygon(
+        [
+            (0, 0),
+            (card.width, 0),
+            (int(card.width * 0.65), int(card.height * 0.35)),
+            (0, int(card.height * 0.15))
+        ],
+        fill=(255, 255, 255, 48)
+    )
+
+    gloss.line(
+        [
+            (0, int(card.height * 0.16)),
+            (int(card.width * 0.65), 0)
+        ],
+        fill=(255, 255, 255, 85),
+        width=max(2, card.width // 300)
+    )
+
+    card = Image.alpha_composite(
+        card.convert("RGBA"),
+        overlay
+    ).convert("RGB")
+
+    canvas.paste(card, (x - 8, y - 8))
+
+    return save_jpeg(canvas, 97)
 
 
 # ==========================================
-# DOWNLOAD TELEGRAM IMAGE
+# TELEGRAM PHOTO DOWNLOAD
 # ==========================================
 
 async def get_image_bytes(update, context):
     message = update.effective_message
 
     if message.photo:
-        photo = message.photo[-1]
-
-        file_id = photo.file_id
-        file_size = photo.file_size
+        file_id = message.photo[-1].file_id
+        file_size = message.photo[-1].file_size
 
     elif message.document:
         document = message.document
@@ -572,7 +572,7 @@ async def get_image_bytes(update, context):
         raise ValueError("একটি ছবি পাঠান।")
 
     if file_size and file_size > MAX_FILE_SIZE:
-        raise ValueError("ছবির সাইজ ১৫ MB-এর বেশি।")
+        raise ValueError("ছবির সাইজ ১২ MB-এর বেশি।")
 
     telegram_file = await context.bot.get_file(file_id)
 
@@ -586,7 +586,38 @@ async def get_image_bytes(update, context):
 
 
 # ==========================================
-# SEND IMAGE
+# ERROR MESSAGES
+# ==========================================
+
+def readable_error(error):
+    errors = {
+        "API_KEY_MISSING":
+            "Background API Key সেট করা নেই।",
+
+        "API_KEY_INVALID":
+            "Background API Key ভুল অথবা নিষ্ক্রিয়।",
+
+        "API_QUOTA":
+            "Background API-এর কোটা শেষ হয়েছে।",
+
+        "API_LIMIT":
+            "API ব্যবহারের সীমা শেষ হয়েছে। পরে চেষ্টা করুন।",
+
+        "API_UNAVAILABLE":
+            "Background API এখন সাময়িকভাবে কাজ করছে না।",
+
+        "INVALID_IMAGE":
+            "API থেকে সঠিক ছবি পাওয়া যায়নি।"
+    }
+
+    return errors.get(
+        str(error),
+        "ছবি প্রসেস করা যায়নি। অন্য ছবি দিয়ে চেষ্টা করুন।"
+    )
+
+
+# ==========================================
+# SEND RESULT
 # ==========================================
 
 async def send_result(message, result, filename, caption):
@@ -600,35 +631,7 @@ async def send_result(message, result, filename, caption):
 
 
 # ==========================================
-# ERROR TRANSLATION
-# ==========================================
-
-def translate_error(error):
-    errors = {
-        "API_KEY_MISSING":
-            "Background API Key সেট করা নেই। Render Environment Variables দেখুন।",
-
-        "API_KEY_INVALID":
-            "Background API Key ভুল অথবা নিষ্ক্রিয়।",
-
-        "API_QUOTA":
-            "Background API-এর ফ্রি কোটা শেষ হয়েছে।",
-
-        "API_LIMIT":
-            "API ব্যবহারের সীমা শেষ হয়েছে। পরে চেষ্টা করুন।",
-
-        "INVALID_API_IMAGE":
-            "API থেকে সঠিক ছবি পাওয়া যায়নি।"
-    }
-
-    return errors.get(
-        error,
-        "ছবি প্রসেস করা যায়নি। অন্য ছবি দিয়ে চেষ্টা করুন।"
-    )
-
-
-# ==========================================
-# PHOTO PROCESSOR
+# PROCESS PHOTO
 # ==========================================
 
 async def process_photo(update, context):
@@ -637,80 +640,57 @@ async def process_photo(update, context):
 
     if not mode:
         await message.reply_text(
-            "আগে একটি সার্ভিস নির্বাচন করুন।",
+            "আগে মেনু থেকে একটি সার্ভিস নির্বাচন করুন।",
             reply_markup=MAIN_KEYBOARD
         )
         return
 
     status = await message.reply_text(
-        "⏳ আপনার ছবি প্রসেস হচ্ছে...\n"
-        "অনুগ্রহ করে অপেক্ষা করুন।"
+        "⏳ ছবি প্রসেস হচ্ছে... অপেক্ষা করুন।"
     )
 
     try:
-        image_bytes = await get_image_bytes(
-            update,
-            context
-        )
+        data = await get_image_bytes(update, context)
 
         if mode == "enhance":
-
             result = await asyncio.to_thread(
-                enhance_photo,
-                image_bytes
+                enhance_photo, data
             )
-
             filename = "enhanced_photo.jpg"
             caption = "✨ ছবি উন্নত করা সম্পন্ন হয়েছে।"
 
-        elif mode == "background":
-
-            result_bytes = await asyncio.to_thread(
-                remove_background,
-                image_bytes
+        elif mode == "bg_transparent":
+            output = await asyncio.to_thread(
+                remove_background, data
             )
-
-            result = io.BytesIO(result_bytes)
-
-            filename = "background_removed.png"
-            caption = "🪄 ব্যাকগ্রাউন্ড সরানো সম্পন্ন হয়েছে।"
+            result = io.BytesIO(output)
+            filename = "transparent_photo.png"
+            caption = "🪄 ব্যাকগ্রাউন্ড সরানো হয়েছে।"
 
         elif mode.startswith("bg_"):
-
-            result_bytes = await asyncio.to_thread(
-                remove_background,
-                image_bytes
+            output = await asyncio.to_thread(
+                remove_background, data
             )
 
-            if mode == "bg_transparent":
+            colors = {
+                "bg_white": (255, 255, 255, 255),
+                "bg_blue": (40, 105, 190, 255),
+                "bg_green": (0, 150, 80, 255),
+                "bg_black": (0, 0, 0, 255)
+            }
 
-                result = io.BytesIO(result_bytes)
-                filename = "transparent_background.png"
+            result = await asyncio.to_thread(
+                change_background,
+                output,
+                colors[mode]
+            )
 
-            else:
-
-                colors = {
-                    "bg_white": (255, 255, 255, 255),
-                    "bg_blue": (40, 105, 190, 255),
-                    "bg_green": (0, 150, 80, 255),
-                    "bg_black": (0, 0, 0, 255)
-                }
-
-                result = await asyncio.to_thread(
-                    change_background,
-                    result_bytes,
-                    colors[mode]
-                )
-
-                filename = "new_background.jpg"
-
-            caption = "🪄 নতুন ব্যাকগ্রাউন্ড তৈরি হয়েছে।"
+            filename = "background_changed.jpg"
+            caption = "🪄 ব্যাকগ্রাউন্ড পরিবর্তন সম্পন্ন।"
 
         elif mode.startswith("passport_"):
-
-            result_bytes = await asyncio.to_thread(
-                remove_background,
-                image_bytes
+            output = await asyncio.to_thread(
+                remove_background, data
             )
 
             color = (
@@ -720,20 +700,15 @@ async def process_photo(update, context):
             )
 
             result = await asyncio.to_thread(
-                make_passport,
-                result_bytes,
+                passport_photo,
+                output,
                 color
             )
 
             filename = "passport_photo.jpg"
-
-            caption = (
-                "🪪 পোর্ট্রেট ছবি প্রস্তুত হয়েছে।\n"
-                "সাইজ: 413 × 531 px"
-            )
+            caption = "🪪 পোর্ট্রেট ছবি তৈরি হয়েছে।"
 
         elif mode.startswith("crop_"):
-
             ratios = {
                 "crop_square": 1,
                 "crop_45": 4 / 5,
@@ -743,8 +718,8 @@ async def process_photo(update, context):
             }
 
             result = await asyncio.to_thread(
-                crop_image,
-                image_bytes,
+                crop_photo,
+                data,
                 ratios[mode]
             )
 
@@ -752,20 +727,20 @@ async def process_photo(update, context):
             caption = "✂️ ছবি ক্রপ সম্পন্ন হয়েছে।"
 
         elif mode.startswith("print_"):
-
             size = mode.replace("print_", "")
 
             result = await asyncio.to_thread(
-                make_print,
-                image_bytes,
+                laminated_print,
+                data,
                 size
             )
 
-            filename = "print_ready_photo.jpg"
-
+            filename = "laminated_print_ready.jpg"
             caption = (
-                "🖨 প্রিন্টের জন্য ছবি প্রস্তুত।\n"
-                "রেজোলিউশন: 300 DPI"
+                "🖨 প্রিন্ট ও ডিজিটাল লেমিনেশন ডিজাইন সম্পন্ন!\n\n"
+                "✨ Glossy Finish\n"
+                "📐 300 DPI\n"
+                "📸 Print Ready"
             )
 
         else:
@@ -783,27 +758,24 @@ async def process_photo(update, context):
         await status.delete()
 
         await message.reply_text(
-            "✅ কাজ সম্পন্ন হয়েছে!\n\n"
-            "অন্য ছবি প্রসেস করতে মেনু থেকে সার্ভিস নির্বাচন করুন।",
+            "✅ কাজ সম্পন্ন হয়েছে!\n"
+            "অন্য ছবি তৈরি করতে মেনু থেকে সার্ভিস নির্বাচন করুন।",
             reply_markup=MAIN_KEYBOARD
         )
 
-    except Exception as exc:
-
-        logger.exception("Image processing failed")
-
-        user_error = translate_error(str(exc))
+    except Exception as error:
+        logger.exception("Photo processing error")
 
         try:
             await status.edit_text(
-                "❌ " + user_error
+                "❌ " + readable_error(error)
             )
         except Exception:
             pass
 
 
 # ==========================================
-# START COMMAND
+# START
 # ==========================================
 
 async def start(update, context):
@@ -819,7 +791,7 @@ async def start(update, context):
 
 
 # ==========================================
-# HELP COMMAND
+# HELP
 # ==========================================
 
 async def help_command(update, context):
@@ -827,25 +799,13 @@ async def help_command(update, context):
         return
 
     await update.effective_message.reply_text(
-        "ℹ️ SHADOW PHOTO STUDIO\n\n"
-
-        "✨ ছবি উন্নত করুন\n"
-        "ছবির রং, কনট্রাস্ট ও শার্পনেস উন্নত করুন।\n\n"
-
-        "🪄 ব্যাকগ্রাউন্ড পরিবর্তন\n"
-        "ছবির ব্যাকগ্রাউন্ড সরিয়ে নতুন রং দিন।\n\n"
-
-        "🪪 পাসপোর্ট ছবি\n"
-        "সাদা অথবা নীল ব্যাকগ্রাউন্ড।\n\n"
-
-        "🖨 ছবি প্রিন্ট\n"
-        "A4, 4×6 ও 5×7 সাইজ।\n\n"
-
-        "✂️ ছবি ক্রপ\n"
-        "বিভিন্ন অনুপাতে ছবি ক্রপ করুন।\n\n"
-
+        "✨ SHADOW PHOTO STUDIO HELP\n\n"
+        "✨ ছবি উন্নত করুন — ছবি Enhance\n"
+        "🪄 ব্যাকগ্রাউন্ড — রং পরিবর্তন\n"
+        "🪪 পাসপোর্ট ছবি — সাধারণ পোর্ট্রেট সাইজ\n"
+        "🖨 প্রিন্ট ও লেমিনেশন — Glossy Photo Layout\n"
+        "✂️ ছবি ক্রপ — বিভিন্ন অনুপাত\n\n"
         "প্রথমে সার্ভিস নির্বাচন করুন, তারপর ছবি পাঠান।",
-
         reply_markup=MAIN_KEYBOARD
     )
 
@@ -858,27 +818,22 @@ async def cancel(update, context):
     context.user_data.clear()
 
     await update.effective_message.reply_text(
-        "❌ বর্তমান কাজ বাতিল করা হয়েছে।",
+        "❌ কাজ বাতিল করা হয়েছে।",
         reply_markup=MAIN_KEYBOARD
     )
 
 
 # ==========================================
-# VERIFY CALLBACK
+# VERIFY
 # ==========================================
 
 async def verify_callback(update, context):
     query = update.callback_query
-
     await query.answer()
 
-    if await is_joined(
-        context.bot,
-        query.from_user.id
-    ):
-
+    if await is_joined(context.bot, query.from_user.id):
         await query.edit_message_text(
-            "✅ চ্যানেল যাচাই সফল হয়েছে!"
+            "✅ চ্যানেল যাচাই সফল হয়েছে।"
         )
 
         await context.bot.send_message(
@@ -886,37 +841,22 @@ async def verify_callback(update, context):
             text=welcome_text(query.from_user),
             reply_markup=MAIN_KEYBOARD
         )
-
     else:
-
         await query.edit_message_text(
-            "❌ আপনি এখনো চ্যানেলে যোগ দেননি।",
+            "❌ আগে চ্যানেলে যোগ দিন।",
             reply_markup=VERIFY_KEYBOARD
         )
 
 
 # ==========================================
-# SERVICE CALLBACK
+# SERVICE BUTTONS
 # ==========================================
 
 async def service_callback(update, context):
     query = update.callback_query
-
     await query.answer()
 
-    data = query.data
-
-    allowed = (
-        data.startswith("pass_")
-        or data.startswith("crop_")
-        or data.startswith("print_")
-        or data.startswith("bg_")
-    )
-
-    if not allowed:
-        return
-
-    context.user_data["mode"] = data
+    context.user_data["mode"] = query.data
 
     await query.edit_message_text(
         "✅ সার্ভিস নির্বাচন করা হয়েছে।\n\n"
@@ -937,51 +877,44 @@ async def menu_handler(update, context):
     context.user_data.pop("mode", None)
 
     if text == "✨ ছবি উন্নত করুন":
-
         context.user_data["mode"] = "enhance"
 
         await update.effective_message.reply_text(
-            "✨ ছবি উন্নত করার জন্য ছবিটি পাঠান।"
+            "✨ যে ছবিটি উন্নত করতে চান সেটি পাঠান।"
         )
 
     elif text == "🪄 ব্যাকগ্রাউন্ড পরিবর্তন":
-
         await update.effective_message.reply_text(
-            "🪄 ব্যাকগ্রাউন্ডের রং নির্বাচন করুন:",
+            "ব্যাকগ্রাউন্ডের রং নির্বাচন করুন:",
             reply_markup=BACKGROUND_KEYBOARD
         )
 
     elif text == "🪪 পাসপোর্ট ছবি":
-
         await update.effective_message.reply_text(
-            "🪪 ব্যাকগ্রাউন্ড নির্বাচন করুন:",
+            "ব্যাকগ্রাউন্ড নির্বাচন করুন:",
             reply_markup=PASSPORT_KEYBOARD
         )
 
-    elif text == "🖨 ছবি প্রিন্ট":
-
+    elif text == "🖨 প্রিন্ট ও লেমিনেশন":
         await update.effective_message.reply_text(
-            "🖨 প্রিন্ট সাইজ নির্বাচন করুন:",
+            "প্রিন্ট সাইজ নির্বাচন করুন:\n\n"
+            "প্রতিটি সাইজে ডিজিটাল Glossy Lamination Effect থাকবে।",
             reply_markup=PRINT_KEYBOARD
         )
 
     elif text == "✂️ ছবি ক্রপ":
-
         await update.effective_message.reply_text(
-            "✂️ ছবির অনুপাত নির্বাচন করুন:",
+            "ছবির অনুপাত নির্বাচন করুন:",
             reply_markup=CROP_KEYBOARD
         )
 
     elif text == "ℹ️ সাহায্য":
-
         await help_command(update, context)
 
     elif text == "❌ বাতিল":
-
         await cancel(update, context)
 
     else:
-
         await update.effective_message.reply_text(
             "মেনু থেকে একটি সার্ভিস নির্বাচন করুন।",
             reply_markup=MAIN_KEYBOARD
@@ -993,7 +926,6 @@ async def menu_handler(update, context):
 # ==========================================
 
 async def photo_handler(update, context):
-
     if not await require_membership(update, context):
         return
 
@@ -1024,30 +956,23 @@ async def error_handler(update, context):
 # ==========================================
 
 async def post_init(application):
-
-    commands = [
+    await application.bot.set_my_commands([
         ("start", "বট চালু করুন"),
         ("help", "সাহায্য"),
         ("cancel", "কাজ বাতিল করুন")
-    ]
+    ])
 
-    await application.bot.set_my_commands(
-        commands
-    )
-
-    logger.info("Bot initialized successfully")
+    logger.info("Bot commands configured")
 
 
 # ==========================================
-# PYTHON 3.14 SAFE MAIN
+# PYTHON 3.14 SAFE EVENT LOOP
 # ==========================================
 
 async def run_bot():
-
     application = (
         Application.builder()
         .token(BOT_TOKEN)
-        .post_init(post_init)
         .build()
     )
 
@@ -1073,7 +998,7 @@ async def run_bot():
     application.add_handler(
         CallbackQueryHandler(
             service_callback,
-            pattern="^(pass_white|pass_blue|bg_white|bg_blue|bg_green|bg_black|bg_transparent|crop_square|crop_45|crop_34|crop_169|crop_original|print_4x6|print_5x7|print_a4)$"
+            pattern="^(bg_white|bg_blue|bg_green|bg_black|bg_transparent|passport_white|passport_blue|crop_square|crop_45|crop_34|crop_169|crop_original|print_4x6|print_5x7|print_a4)$"
         )
     )
 
@@ -1091,21 +1016,17 @@ async def run_bot():
         )
     )
 
-    application.add_error_handler(
-        error_handler
-    )
+    application.add_error_handler(error_handler)
 
     async with application:
-
-        # Initialize commands
         await post_init(application)
-
-        await application.start()
 
         if application.updater:
             await application.updater.start_polling(
                 drop_pending_updates=True
             )
+
+        await application.start()
 
         logger.info("SHADOW PHOTO STUDIO IS ONLINE")
 
@@ -1113,7 +1034,6 @@ async def run_bot():
             await asyncio.Event().wait()
 
         finally:
-
             if application.updater:
                 await application.updater.stop()
 
@@ -1125,10 +1045,9 @@ async def run_bot():
 # ==========================================
 
 def main():
-
     if not BOT_TOKEN:
         raise RuntimeError(
-            "BOT_TOKEN Render Environment Variables-এ সেট করুন।"
+            "Render Environment Variables-এ BOT_TOKEN সেট করুন।"
         )
 
     threading.Thread(
