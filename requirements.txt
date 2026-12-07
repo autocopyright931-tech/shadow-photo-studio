@@ -1,6 +1,3 @@
-
 python-telegram-bot==21.6
 Flask
-fal-client
 Pillow
-requests
