@@ -3,14 +3,13 @@ import io
 import asyncio
 import logging
 import threading
-import tempfile
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import requests
-import fal_client
-from PIL import Image, ImageDraw
+from PIL import Image, ImageEnhance, ImageFilter, ImageDraw
 from flask import Flask, jsonify
+
 from telegram import (
     Update,
     ReplyKeyboardMarkup,
@@ -33,25 +32,28 @@ from telegram.ext import (
 # ==========================================
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-FAL_KEY = os.getenv("FAL_KEY", "").strip()
 ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "").strip()
+CUTOUT_API_KEY = os.getenv("CUTOUT_API_KEY", "").strip()
 
 CHANNEL_USERNAME = "@team_shadow_striker"
 CHANNEL_URL = "https://t.me/team_shadow_striker"
 
 TIMEZONE = ZoneInfo("Asia/Dhaka")
 
+CUTOUT_URL = "https://api.cutoutlabs.com/v1.0/removebg"
+
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
+
 logger = logging.getLogger("SHADOW_PHOTO_STUDIO")
 
 app = Flask(__name__)
 
 
 # ==========================================
-# WEB SERVER
+# FLASK SERVER
 # ==========================================
 
 @app.route("/")
@@ -69,6 +71,7 @@ def health():
 
 def run_web():
     port = int(os.getenv("PORT", "10000"))
+
     app.run(
         host="0.0.0.0",
         port=port,
@@ -136,7 +139,7 @@ PASSPORT_KEYBOARD = InlineKeyboardMarkup([
 
 
 # ==========================================
-# GENERAL HELPERS
+# HELPERS
 # ==========================================
 
 def current_time():
@@ -166,7 +169,7 @@ async def is_joined(bot, user_id):
         )
 
     except Exception:
-        logger.exception("Membership verification failed")
+        logger.exception("Membership check failed")
         return False
 
 
@@ -176,14 +179,11 @@ async def require_membership(update, context):
     if await is_joined(context.bot, user.id):
         return True
 
-    message = update.effective_message
-
-    if message:
-        await message.reply_text(
-            "🔒 CHANNEL VERIFICATION REQUIRED\n\n"
-            "Join our official channel and press Verify Membership.",
-            reply_markup=VERIFY_KEYBOARD
-        )
+    await update.effective_message.reply_text(
+        "🔒 CHANNEL VERIFICATION REQUIRED\n\n"
+        "Join our official channel and press Verify Membership.",
+        reply_markup=VERIFY_KEYBOARD
+    )
 
     return False
 
@@ -208,54 +208,13 @@ async def send_welcome(update, context):
 
 
 # ==========================================
-# FAL AI HELPERS
+# IMAGE DOWNLOAD
 # ==========================================
 
-def get_fal_image_url(result):
-    if not isinstance(result, dict):
-        raise ValueError("Invalid AI response.")
-
-    image_data = result.get("image")
-
-    if isinstance(image_data, dict) and image_data.get("url"):
-        return image_data["url"]
-
-    images = result.get("images")
-
-    if isinstance(images, list) and images:
-        first = images[0]
-
-        if isinstance(first, dict) and first.get("url"):
-            return first["url"]
-
-    raise ValueError("AI service returned no image.")
-
-
-def upload_and_process(file_path, model, arguments=None):
-    if not FAL_KEY:
-        raise RuntimeError("FAL_KEY is missing.")
-
-    os.environ["FAL_KEY"] = FAL_KEY
-
-    image_url = fal_client.upload_file(file_path)
-
-    payload = {
-        "image_url": image_url
-    }
-
-    if arguments:
-        payload.update(arguments)
-
-    result = fal_client.subscribe(
-        model,
-        arguments=payload
-    )
-
-    output_url = get_fal_image_url(result)
-
+def download_image(url):
     response = requests.get(
-        output_url,
-        timeout=120
+        url,
+        timeout=90
     )
 
     response.raise_for_status()
@@ -264,7 +223,94 @@ def upload_and_process(file_path, model, arguments=None):
 
 
 # ==========================================
-# IMAGE PROCESSING
+# FREE BASIC PHOTO ENHANCER
+# ==========================================
+
+def enhance_photo(image_bytes):
+    image = Image.open(
+        io.BytesIO(image_bytes)
+    ).convert("RGB")
+
+    image = ImageEnhance.Contrast(image).enhance(1.12)
+    image = ImageEnhance.Color(image).enhance(1.08)
+    image = ImageEnhance.Brightness(image).enhance(1.04)
+
+    image = image.filter(
+        ImageFilter.UnsharpMask(
+            radius=2,
+            percent=145,
+            threshold=3
+        )
+    )
+
+    image.thumbnail(
+        (2400, 2400),
+        Image.Resampling.LANCZOS
+    )
+
+    output = io.BytesIO()
+
+    image.save(
+        output,
+        format="JPEG",
+        quality=95
+    )
+
+    output.seek(0)
+    return output
+
+
+# ==========================================
+# FREE BACKGROUND REMOVER API
+# ==========================================
+
+def remove_background(image_bytes):
+    if not CUTOUT_API_KEY:
+        raise RuntimeError(
+            "CUTOUT_API_KEY is missing in Render."
+        )
+
+    response = requests.post(
+        CUTOUT_URL,
+        headers={
+            "X-Api-Key": CUTOUT_API_KEY
+        },
+        files={
+            "image_file": (
+                "photo.jpg",
+                image_bytes,
+                "image/jpeg"
+            )
+        },
+        data={
+            "size": "auto",
+            "format": "png"
+        },
+        timeout=120
+    )
+
+    if response.status_code == 402:
+        raise RuntimeError(
+            "Monthly free API quota exhausted."
+        )
+
+    if response.status_code == 429:
+        raise RuntimeError(
+            "API rate limit reached. Please try later."
+        )
+
+    response.raise_for_status()
+
+    if not response.content.startswith(b"\x89PNG"):
+        raise RuntimeError(
+            "Background API returned an invalid image."
+        )
+
+    return response.content
+
+
+# ==========================================
+# PASSPORT PHOTO MAKER
 # ==========================================
 
 def make_passport_photo(image_bytes, background):
@@ -286,7 +332,10 @@ def make_passport_photo(image_bytes, background):
     x = (413 - source.width) // 2
     y = max(0, 531 - source.height)
 
-    canvas.alpha_composite(source, (x, y))
+    canvas.alpha_composite(
+        source,
+        (x, y)
+    )
 
     output = io.BytesIO()
 
@@ -300,6 +349,10 @@ def make_passport_photo(image_bytes, background):
     return output
 
 
+# ==========================================
+# AI PRINT STYLE
+# ==========================================
+
 def make_print_effect(image_bytes):
     image = Image.open(
         io.BytesIO(image_bytes)
@@ -309,6 +362,9 @@ def make_print_effect(image_bytes):
         (1400, 1400),
         Image.Resampling.LANCZOS
     )
+
+    image = ImageEnhance.Contrast(image).enhance(1.10)
+    image = ImageEnhance.Sharpness(image).enhance(1.35)
 
     border = 28
 
@@ -332,7 +388,7 @@ def make_print_effect(image_bytes):
             border + image.width - 1,
             border + image.height - 1
         ),
-        outline=(220, 220, 220),
+        outline=(215, 215, 215),
         width=3
     )
 
@@ -348,14 +404,12 @@ def make_print_effect(image_bytes):
     return output
 
 
+# ==========================================
+# PHOTO PROCESSING
+# ==========================================
+
 async def process_photo(update, context, mode):
     message = update.effective_message
-
-    if not FAL_KEY:
-        await message.reply_text(
-            "⚠️ Image processing is not configured. Contact the admin."
-        )
-        return
 
     if not message.photo:
         await message.reply_text(
@@ -384,101 +438,99 @@ async def process_photo(update, context, mode):
             await telegram_file.download_as_bytearray()
         )
 
-        with tempfile.NamedTemporaryFile(
-            suffix=".jpg"
-        ) as temp:
+        if mode == "enhance":
+            result_file = await asyncio.to_thread(
+                enhance_photo,
+                image_bytes
+            )
 
-            temp.write(image_bytes)
-            temp.flush()
+            filename = "enhanced_photo.jpg"
+            caption = "✨ *Photo Enhancement Complete*"
 
-            if mode in ("enhance", "print"):
-                result_bytes = await asyncio.to_thread(
-                    upload_and_process,
-                    temp.name,
-                    "fal-ai/esrgan",
-                    {
-                        "scale": 2,
-                        "output_format": "png"
-                    }
-                )
+        elif mode == "background":
+            result_bytes = await asyncio.to_thread(
+                remove_background,
+                image_bytes
+            )
 
-            elif mode in (
-                "background",
-                "passport_blue",
-                "passport_white"
-            ):
-                result_bytes = await asyncio.to_thread(
-                    upload_and_process,
-                    temp.name,
-                    "fal-ai/bria/background/remove",
-                    {}
-                )
+            result_file = io.BytesIO(result_bytes)
+            result_file.seek(0)
 
+            filename = "background_removed.png"
+            caption = "🪄 *Background Removed Successfully*"
+
+        elif mode in ("passport_blue", "passport_white"):
+
+            result_bytes = await asyncio.to_thread(
+                remove_background,
+                image_bytes
+            )
+
+            if mode == "passport_blue":
+                background = (40, 105, 190, 255)
+                color_name = "Blue"
             else:
-                raise ValueError("Unknown photo service.")
+                background = (255, 255, 255, 255)
+                color_name = "White"
 
-        if mode == "passport_blue":
             result_file = await asyncio.to_thread(
                 make_passport_photo,
                 result_bytes,
-                (40, 105, 190, 255)
+                background
             )
+
+            filename = "passport_photo.jpg"
 
             caption = (
                 "🪪 *Passport Photo Ready*\n"
                 "Size: 413 × 531 px\n"
-                "Background: Blue"
-            )
-
-        elif mode == "passport_white":
-            result_file = await asyncio.to_thread(
-                make_passport_photo,
-                result_bytes,
-                (255, 255, 255, 255)
-            )
-
-            caption = (
-                "🪪 *Passport Photo Ready*\n"
-                "Size: 413 × 531 px\n"
-                "Background: White"
+                f"Background: {color_name}"
             )
 
         elif mode == "print":
             result_file = await asyncio.to_thread(
                 make_print_effect,
-                result_bytes
+                image_bytes
             )
 
-            caption = (
-                "🖨 *AI Print Studio*\n"
-                "Your enhanced print-style image is ready."
-            )
+            filename = "print_studio.jpg"
+            caption = "🖨 *AI Print Studio Complete*"
 
         else:
-            result_file = io.BytesIO(result_bytes)
-            result_file.seek(0)
-
-            if mode == "enhance":
-                caption = "✨ *Photo Enhancement Complete*"
-            else:
-                caption = "🪄 *Background Removed Successfully*"
+            raise ValueError("Unknown service.")
 
         await message.reply_document(
             document=result_file,
-            filename="shadow_photo_studio.jpg",
+            filename=filename,
             caption=caption,
             parse_mode="Markdown"
         )
 
         await status.delete()
 
-    except Exception:
+    except Exception as exc:
         logger.exception("Photo processing failed")
+
+        error = str(exc)
+
+        if "CUTOUT_API_KEY" in error:
+            user_message = (
+                "Background removal is not configured. "
+                "Please contact admin."
+            )
+        elif "quota exhausted" in error:
+            user_message = (
+                "Monthly free background removal limit reached. "
+                "Please try again next month."
+            )
+        else:
+            user_message = (
+                "Photo processing failed. Please try another photo."
+            )
 
         try:
             await status.edit_text(
-                "❌ Photo processing failed.\n\n"
-                "Please try again later or contact the admin."
+                "❌ " + user_message
             )
         except Exception:
             pass
@@ -488,7 +540,7 @@ async def process_photo(update, context, mode):
 # COMMANDS
 # ==========================================
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def start(update, context):
     context.user_data.clear()
 
     if not await require_membership(update, context):
@@ -503,10 +555,10 @@ async def help_command(update, context):
 
     await update.effective_message.reply_text(
         "ℹ️ *SHADOW PHOTO STUDIO HELP*\n\n"
-        "✨ Photo Enhancer — Improve image resolution\n"
-        "🪄 Background Remover — Remove image background\n"
+        "✨ Photo Enhancer — Basic photo enhancement\n"
+        "🪄 Background Remover — AI background removal\n"
         "🪪 Passport Photo — Blue or white background\n"
-        "🖨 AI Print Studio — Enhanced print-style image\n"
+        "🖨 AI Print Studio — Print-style image\n"
         "📩 Report a Problem — Contact admin\n\n"
         "Select a service and send your photo.",
         parse_mode="Markdown",
@@ -524,7 +576,7 @@ async def cancel(update, context):
 
 
 # ==========================================
-# VERIFICATION CALLBACK
+# VERIFY CALLBACK
 # ==========================================
 
 async def verify_callback(update, context):
@@ -536,7 +588,6 @@ async def verify_callback(update, context):
         context.bot,
         query.from_user.id
     ):
-
         await query.edit_message_text(
             "✅ Membership verified successfully!"
         )
@@ -556,8 +607,7 @@ async def verify_callback(update, context):
 
     else:
         await query.message.reply_text(
-            "❌ Membership not detected.\n"
-            "Join the channel first and verify again.",
+            "❌ Membership not detected. Join the channel first.",
             reply_markup=VERIFY_KEYBOARD
         )
 
@@ -613,7 +663,7 @@ async def menu_handler(update, context):
 
         await update.effective_message.reply_text(
             "✨ *PHOTO ENHANCER*\n\n"
-            "Send the photo you want to enhance.",
+            "Send your photo.",
             parse_mode="Markdown"
         )
 
@@ -657,7 +707,7 @@ async def menu_handler(update, context):
 
     else:
         await update.effective_message.reply_text(
-            "Please choose a service using the menu below.",
+            "Please choose a service from the menu.",
             reply_markup=MAIN_KEYBOARD
         )
 
@@ -674,7 +724,7 @@ async def photo_handler(update, context):
 
     if not mode:
         await update.effective_message.reply_text(
-            "Choose a service first from the menu."
+            "Choose a service first."
         )
         return
 
@@ -684,7 +734,7 @@ async def photo_handler(update, context):
 
 
 # ==========================================
-# ADMIN REPORT SYSTEM
+# ADMIN REPORT
 # ==========================================
 
 async def report_handler(update, context):
@@ -698,26 +748,24 @@ async def report_handler(update, context):
 
     if not ADMIN_CHAT_ID:
         await update.effective_message.reply_text(
-            "⚠️ Admin report system is not configured."
+            "Admin support is not configured yet."
         )
         return
-
-    admin_message = (
-        "📩 NEW SUPPORT REPORT\n\n"
-        f"Name: {display_name(user)}\n"
-        f"Username: @{user.username or 'Not set'}\n"
-        f"User ID: {user.id}\n\n"
-        f"Message:\n{report_text}"
-    )
 
     try:
         await context.bot.send_message(
             chat_id=int(ADMIN_CHAT_ID),
-            text=admin_message
+            text=(
+                "📩 NEW SUPPORT REPORT\n\n"
+                f"Name: {display_name(user)}\n"
+                f"Username: @{user.username or 'Not set'}\n"
+                f"User ID: {user.id}\n\n"
+                f"Message:\n{report_text}"
+            )
         )
 
         await update.effective_message.reply_text(
-            "✅ Your report has been sent to the admin.",
+            "✅ Your report has been sent.",
             reply_markup=MAIN_KEYBOARD
         )
 
@@ -754,19 +802,19 @@ async def error_handler(update, context):
 
 
 # ==========================================
-# BOT INITIALIZATION
+# POST INIT
 # ==========================================
 
 async def post_init(application):
     commands = [
         ("start", "Open the photo studio"),
-        ("help", "Show help and services"),
+        ("help", "Show available services"),
         ("cancel", "Cancel current operation"),
     ]
 
     await application.bot.set_my_commands(commands)
 
-    logger.info("Telegram bot initialized successfully.")
+    logger.info("Bot initialized successfully.")
 
 
 # ==========================================
@@ -779,20 +827,23 @@ def main():
             "BOT_TOKEN is missing in Render Environment Variables."
         )
 
-    if not FAL_KEY:
+    if not CUTOUT_API_KEY:
         logger.warning(
-            "FAL_KEY is missing. AI photo processing is disabled."
+            "CUTOUT_API_KEY missing. Background removal is disabled."
         )
 
-    # Start Flask health server
-    web_thread = threading.Thread(
+    if not ADMIN_CHAT_ID:
+        logger.warning(
+            "ADMIN_CHAT_ID missing. Admin reports are disabled."
+        )
+
+    threading.Thread(
         target=run_web,
         daemon=True,
-        name="Flask-Web-Server"
-    )
-    web_thread.start()
+        name="Flask-Web"
+    ).start()
 
-    # Python 3.14 Event Loop compatibility fix
+    # Create event loop for Python compatibility
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
 
@@ -845,17 +896,13 @@ def main():
 
     application.add_error_handler(error_handler)
 
-    logger.info("SHADOW PHOTO STUDIO is starting...")
+    logger.info("SHADOW PHOTO STUDIO starting...")
 
     try:
         application.run_polling(
             drop_pending_updates=True,
             close_loop=True
         )
-
-    except Exception:
-        logger.exception("Bot startup or polling failed")
-        raise
 
     finally:
         if not loop.is_closed():
